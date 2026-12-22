@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Invoice Generator</title>
+<link href="https://cdnjs.cloudflare.com/ajax/libs/bootstrap/5.3.3/css/bootstrap.min.css" rel="stylesheet">
+<style>
+  :root { --ink:#17263a; --brand:#0f6b5c; --bg:#eef2f4; }
+  body { background:var(--bg); color:var(--ink); }
+  header { background:var(--ink); color:#fff; }
+  .btn-brand { background:var(--brand); color:#fff; }
+  .btn-brand:hover, .btn-brand:focus { background:#0a5045; color:#fff; }
+
+  /* Invoice "paper" stays white so the PDF looks the same */
+  #invoice { background:#fff; color:var(--ink); padding:32px; border-top:8px solid var(--brand); overflow-wrap:anywhere; }
+  #invoice table { --bs-table-bg:#fff; --bs-table-color:var(--ink); }
+  #invoice thead th { border-bottom:2px solid var(--ink); }
+  #pLogo { max-height:70px; max-width:180px; }
+  tr, .totals { page-break-inside:avoid; }
+
+  /* Fixed A4-like width only while exporting */
+  #invoice.exporting { width:720px; }
+</style>
+</head>
+<body>
+<header class="py-3 mb-4"><div class="container"><h1 class="h4 m-0">Invoice Generator</h1></div></header>
+
+<main class="container pb-5">
+  <div class="row g-4">
+
+    <!-- ===== Input form ===== -->
+    <div class="col-lg-5">
+      <div class="card mb-3"><div class="card-body row g-2">
+        <h2 class="h6">Your details</h2>
+        <label class="col-12">Company logo<input id="logo" type="file" accept="image/*" class="form-control"></label>
+        <label class="col-sm-6">Business name<input id="business" class="form-control" placeholder="Sharma Traders"></label>
+        <label class="col-sm-6">Client name<input id="client" class="form-control" placeholder="Client name"></label>
+        <label class="col-sm-6">Invoice number<input id="number" class="form-control" value="INV-001"></label>
+        <label class="col-sm-6">Date<input id="date" type="date" class="form-control"></label>
+      </div></div>
+
+      <div class="card mb-3"><div class="card-body">
+        <h2 class="h6">Items</h2>
+        <div id="items"></div>
+        <button id="add" type="button" class="btn btn-outline-secondary btn-sm">+ Add item</button>
+      </div></div>
+
+      <div class="card"><div class="card-body row g-2">
+        <label class="col-4">Currency
+          <select id="currency" class="form-select">
+            <option value="INR">₹ INR</option><option value="USD">$ USD</option><option value="EUR">€ EUR</option>
+          </select>
+        </label>
+        <label class="col-4">Discount %<input id="discount" type="number" min="0" max="100" value="0" class="form-control"></label>
+        <label class="col-4">Tax %<input id="tax" type="number" min="0" value="18" class="form-control"></label>
+      </div></div>
+    </div>
+
+    <!-- ===== Live preview ===== -->
+    <div class="col-lg-7">
+      <button id="download" type="button" class="btn btn-brand w-100 mb-3">Download Invoice as PDF</button>
+      <div class="shadow-sm overflow-auto">
+        <div id="invoice">
+          <div class="d-flex justify-content-between gap-3 mb-4">
+            <div><img id="pLogo" class="mb-2 d-none" alt="Logo"><div id="pBusiness" class="h5"></div></div>
+            <div class="text-end">
+              <div class="h3">Invoice</div>
+              <div id="pNumber"></div><div id="pDate"></div>
+            </div>
+          </div>
+          <p class="mb-4"><span class="text-secondary">Bill to</span><br><strong id="pClient"></strong></p>
+          <table class="table">
+            <thead><tr><th>Item</th><th class="text-end">Qty</th><th class="text-end">Price</th><th class="text-end">Amount</th></tr></thead>
+            <tbody id="pItems"></tbody>
+          </table>
+          <div class="totals ms-auto" style="max-width:280px">
+            <div class="d-flex justify-content-between"><span>Subtotal</span><span id="pSub"></span></div>
+            <div class="d-flex justify-content-between"><span>Discount</span><span id="pDisc"></span></div>
+            <div class="d-flex justify-content-between"><span>Tax</span><span id="pTax"></span></div>
+            <div class="d-flex justify-content-between border-top border-dark mt-2 pt-2 h5"><span>Total</span><span id="pTotal"></span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+
+// Format a number in the selected currency
+const money = n => new Intl.NumberFormat('en-IN', { style:'currency', currency:$('currency').value }).format(n);
+
+// Read a number input; negative or empty values become 0
+const num = el => Math.max(0, parseFloat(el.value) || 0);
+
+// Add one item row to the form
+function addItem() {
+  const row = document.createElement('div');
+  row.className = 'row g-1 mb-2 item';
+  row.innerHTML = `
+    <div class="col-12 col-sm-5"><input class="form-control name" placeholder="Item name" aria-label="Item name"></div>
+    <div class="col-4 col-sm-2"><input class="form-control qty" type="number" min="0" value="1" aria-label="Quantity"></div>
+    <div class="col-6 col-sm-4"><input class="form-control price" type="number" min="0" placeholder="Price" aria-label="Price"></div>
+    <div class="col-2 col-sm-1"><button type="button" class="btn btn-outline-danger w-100 px-0" aria-label="Remove item">×</button></div>`;
+  row.querySelector('button').onclick = () => { row.remove(); render(); };
+  $('items').appendChild(row);
+  render();
+}
+
+// Rebuild the preview from the form values
+function render() {
+  $('pBusiness').textContent = $('business').value || 'Your business name';
+  $('pClient').textContent = $('client').value || 'Client name';
+  $('pNumber').textContent = $('number').value;
+  $('pDate').textContent = $('date').value.split('-').reverse().join('/');
+
+  let subtotal = 0;
+  $('pItems').replaceChildren();
+  document.querySelectorAll('.item').forEach(row => {
+    const qty = num(row.querySelector('.qty'));
+    const price = num(row.querySelector('.price'));
+    subtotal += qty * price;
+
+    const tr = $('pItems').insertRow();
+    [row.querySelector('.name').value || 'Item', qty, money(price), money(qty * price)]
+      .forEach((value, i) => {
+        const td = tr.insertCell();
+        td.textContent = value;          // textContent keeps user input safe
+        if (i) td.className = 'text-end';
+      });
+  });
+
+  // Discount applies first, then tax on the discounted amount
+  const discount = subtotal * Math.min(num($('discount')), 100) / 100;
+  const tax = (subtotal - discount) * num($('tax')) / 100;
+  $('pSub').textContent = money(subtotal);
+  $('pDisc').textContent = '− ' + money(discount);
+  $('pTax').textContent = money(tax);
+  $('pTotal').textContent = money(subtotal - discount + tax);
+}
+
+// Logo upload: read the image in the browser (nothing is sent to a server)
+$('logo').onchange = e => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => { $('pLogo').src = reader.result; $('pLogo').classList.remove('d-none'); };
+  reader.readAsDataURL(file);
+};
+
+// Export the preview as an A4 PDF
+$('download').onclick = async () => {
+  if (!window.html2pdf) return alert('PDF library did not load. Check your internet connection.');
+  const el = $('invoice');
+  el.classList.add('exporting');
+  try {
+    await html2pdf().set({
+      margin: 8,
+      filename: ($('number').value || 'invoice') + '.pdf',
+      image: { type:'jpeg', quality:0.98 },
+      html2canvas: { scale:2, scrollX:0, scrollY:0 },
+      jsPDF: { unit:'mm', format:'a4' }
+    }).from(el).save();
+  } finally {
+    el.classList.remove('exporting');
+  }
+};
+
+// Start: today's date, one empty item, live updates on every change
+const now = new Date();
+$('date').value = new Date(now - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+document.addEventListener('input', render);
+$('add').onclick = addItem;
+addItem();
+</script>
+</body>
+</html>
